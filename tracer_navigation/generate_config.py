@@ -43,6 +43,12 @@ def main():
         create(output, float(c['realtime_navigation']['resolution_m']))
     else:
         saved_map(c, output)
+    parameters = nav2_parameters(c, output, live=bool(session))
+    (output/'nav2.yaml').write_text(yaml.safe_dump(parameters,sort_keys=False),encoding='utf-8')
+    print(f'Generated Nav2/CollisionMonitor configuration: {output}',flush=True)
+
+
+def nav2_parameters(c, output, *, live):
     p=yaml.safe_load(Path('/opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml').read_text())
     keep=['bt_navigator','controller_server','local_costmap','global_costmap','map_server','planner_server','velocity_smoother']
     p={k:v for k,v in p.items() if k in keep}
@@ -85,13 +91,13 @@ def main():
             cost.update(use_maximum=False,trinary_costmap=False,lethal_cost_threshold=100,unknown_cost_value=255)
             if local:cost.update(width=int(math.ceil(c['realtime_navigation']['window_m'])),height=int(math.ceil(c['realtime_navigation']['window_m'])))
         p[name]={name:{'ros__parameters':cost}}
-    if session:
+    if live:
         del p['map_server']
     else:
         p['map_server']['ros__parameters']['yaml_filename']=str(output/'static_map.yaml')
     p['planner_server']['ros__parameters'].update(expected_planner_frequency=1.,
         GridBased={'plugin':'nav2_navfn_planner/NavfnPlanner','tolerance':.10,'use_astar':True,
-            'allow_unknown':session is None and bool(c.get('realtime_navigation',{}).get('enabled',False) and c['realtime_navigation'].get('reference_allow_unknown',True))})
+            'allow_unknown':not live and bool(c.get('realtime_navigation',{}).get('enabled',False) and c['realtime_navigation'].get('reference_allow_unknown',True))})
     control=p['controller_server']['ros__parameters']
     control.update(controller_frequency=10.,odom_topic='/lio/odom',failure_tolerance=.3)
     control['progress_checker'].update(required_movement_radius=.15,movement_time_allowance=20.)
@@ -127,8 +133,7 @@ def main():
         'transform_tolerance':.2,'cycle_frequency':10.,'behavior_plugins':['wait'],
         'costmap_topic':'/local_costmap/costmap_raw','footprint_topic':'/local_costmap/published_footprint',
         'wait':{'plugin':'nav2_behaviors/Wait'}}}
-    (output/'nav2.yaml').write_text(yaml.safe_dump(p,sort_keys=False),encoding='utf-8')
-    print(f'Generated Nav2/CollisionMonitor configuration: {output}',flush=True)
+    return p
 
 
 if __name__=='__main__':main()

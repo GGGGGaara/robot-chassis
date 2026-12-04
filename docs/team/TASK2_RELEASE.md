@@ -95,4 +95,6 @@ export ROS_DOMAIN_ID=43 ROS_LOCALHOST_ONLY=1
 
 以上测试使用本机通信。WSL 回环路由异常时，按 `tracer_navigation/prepare_ros_loopback.sh` 的输出处理。无团队接口时，可构建公开包并按[快速开始](QUICKSTART.md)运行独立合成可视化。
 
+发布检查从源码 ZIP 解压开始，重新构建 SDK、ROS 消息、驱动和启动包。通过 25 项合成任务及跨进程测试、65 项规划和安全回归、12 项目标与到位规则测试，以及离线网页坐标提交检查。另用实际 Humble Nav2 和合成传感器验证了无参考地图闭环到点和观测失效停止预览速度。
+
 任务回执保存到 `tracer_navigation/results/task2_runs/`，三维模型保存到 `tracer_navigation/model_sessions/`。源码包包括运行程序、ROS 包、构建脚本、配置模板、第三方来源和测试。现场地图、模型、录包、本机配置、安装树和团队私有源码通过各自渠道管理。软件验证使用 Ubuntu 22.04 / Humble。实车到点、物理停车和近车雷达覆盖仍待现场验收。
