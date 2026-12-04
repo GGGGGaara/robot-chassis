@@ -44,6 +44,17 @@ class Mission(Node):
         end=time.monotonic()+seconds
         while time.monotonic()<end:rclpy.spin_once(self,timeout_sec=.02)
 
+    def await_ready(self,execute=False,seconds=8.):
+        deadline=time.monotonic()+seconds
+        while True:
+            self.pause(.1)
+            try:
+                self.healthy(execute)
+                return
+            except RuntimeError:
+                if time.monotonic()>=deadline:
+                    raise
+
     def pose(self):
         t=self.tf.lookup_transform('map','base_link',rclpy.time.Time())
         q=t.transform.rotation
@@ -137,8 +148,10 @@ def main():
         'floor_mode':args.floor,'reference_route_is_tentative':bool(live.get('enabled')),'reachability':'unconfirmed'};exit_code=1
     folder=ROOT/'results';folder.mkdir(exist_ok=True)
     try:
-        node.pause(2.);node.healthy(args.execute)
+        node.await_ready(args.execute)
         if args.execute:
+            if any(name.endswith('/navigation_task_server/set_parameters_atomically') for name,_ in node.get_service_names_and_types()):
+                raise RuntimeError('Persistent task-2 server owns navigation; submit through its Navigate action or coordinate gateway')
             error=acceptance_error(settings())
             if error:raise RuntimeError(error)
             if node.safety[1].get('armed'):raise RuntimeError('Disarm before starting a new mission')

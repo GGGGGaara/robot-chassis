@@ -8,6 +8,8 @@
   <exec_depend>rclpy</exec_depend><exec_depend>launch_ros</exec_depend>
   <exec_depend>sensor_msgs</exec_depend><exec_depend>std_msgs</exec_depend><exec_depend>tf2_ros</exec_depend>
   <exec_depend>nav_msgs</exec_depend><exec_depend>geometry_msgs</exec_depend><exec_depend>tf2_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend><exec_depend>rcl_interfaces</exec_depend><exec_depend>std_srvs</exec_depend>
+  <!-- The optional task2 entry point also needs the team's classroom_interfaces underlay. -->
   <exec_depend>rviz2</exec_depend>
   <exec_depend>nav2_bringup</exec_depend><exec_depend>tracer_navigation_driver</exec_depend>
   <export><build_type>ament_python</build_type></export>

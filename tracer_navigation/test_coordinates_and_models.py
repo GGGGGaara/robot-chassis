@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -94,11 +95,15 @@ class ModelTests(unittest.TestCase):
     def test_snapshot_commit_and_retention(self):
         with tempfile.TemporaryDirectory() as folder:
             output=Path(folder);r=Recorder(output,10)
-            r.fix=(np.eye(4),time.time(),time.monotonic())
+            wall=time.time();mono=time.monotonic()
+            r.fix=(np.eye(4),wall,mono)
             unrelated=output/'model_user_files';unrelated.mkdir();(unrelated/'keep.txt').write_text('keep')
             for i in range(3):
-                m=cloud([[1+i,0,0]],time.time()+i*.01)
-                r.cloud('',m.lcm_encode());r.save()
+                # Disk latency is unrelated to snapshot retention. Model a
+                # fresh alignment/scan without depending on filesystem speed.
+                with patch('model_recorder.time.time',return_value=wall+i*.01), patch('model_recorder.time.monotonic',return_value=mono+i*.01):
+                    m=cloud([[1+i,0,0]],wall+i*.01)
+                    r.cloud('',m.lcm_encode());r.save()
             pointer=json.loads((output/'latest.json').read_text())
             self.assertTrue((output/pointer['snapshot']/'model_map.ply').exists())
             self.assertEqual(len(r.saved),2);self.assertTrue((unrelated/'keep.txt').exists())

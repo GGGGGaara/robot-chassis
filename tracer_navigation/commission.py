@@ -28,12 +28,15 @@ def main():
     if args.command=='check':
         error=acceptance_error(c)
         if error:raise SystemExit('Site acceptance: '+error)
-        print('Site acceptance valid.');return
+        print('Automatic startup configuration valid; live readiness is checked before motion.' if c.get('startup',{}).get('mode')=='automatic' else 'Site acceptance valid.');return
     if args.command=='status':
-        print(json.dumps({'hardware_acceptance':acceptance_error(c) or 'accepted',
+        print(json.dumps({'startup_mode':c.get('startup',{}).get('mode','commissioning'),
+            'startup_error':acceptance_error(c),
+            'formal_site_acceptance_required':c.get('startup',{}).get('mode','commissioning')=='commissioning',
             'ground_tests':{d:(ROOT/f'ground_test_{d}.json').exists() for d in ('forward','left')}},indent=2));return
     if args.command=='revoke':
         raw=yaml.safe_load((ROOT/'robot.yaml').read_text());raw['mount']['verified']=False
+        raw.setdefault('startup',{})['mode']='commissioning'
         (ROOT/'robot.yaml').write_text(yaml.safe_dump(raw,sort_keys=False,allow_unicode=True));print('Hardware acceptance revoked.');return
     if not args.map_aligned or not args.motion_observed:raise SystemExit('Operator must confirm map overlap and actual forward/left directions using both flags')
     now=time.time();sha=driver_fingerprint()

@@ -83,11 +83,13 @@ class LiveGrid:
             band=np.floor(samples[:,2]/self.band).astype(int)
             ok&=(band>=0)&(band<self.bands)
             index=band[ok]*self.n*self.n+cells[ok,1]*self.n+cells[ok,0]
-            np.maximum.at(self.clear.reshape(-1),index,now)
+            # Every index receives the same strictly increasing scan time.
+            # Duplicate advanced indices therefore have the same final value.
+            self.clear.reshape(-1)[index]=now
         occupied=inside&(xyz[:,2]>=float(self.cfg['obstacle_min_height_m']))&(xyz[:,2]<=self.height)
         b=np.minimum(self.bands-1,np.floor(xyz[occupied,2]/self.band).astype(int))
         index=b*self.n*self.n+q[occupied,1]*self.n+q[occupied,0]
-        np.maximum.at(self.hit.reshape(-1),index,now)
+        self.hit.reshape(-1)[index]=now
         self.last_scan=now
 
     def view(self, now):

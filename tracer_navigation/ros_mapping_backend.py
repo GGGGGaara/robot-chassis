@@ -8,6 +8,7 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 from common import ROOT
+from live_session import directory
 
 
 class Backend(Node):
@@ -19,7 +20,8 @@ class Backend(Node):
         if self.get_parameter('start_backend').value:
             if subprocess.run(['pgrep','-x','fastlio2_native'],capture_output=True).returncode==0:
                 raise RuntimeError('An existing FAST-LIO2 instance must be stopped before unified bringup')
-            self.child=subprocess.Popen(['bash',str(ROOT.parent/'realtime_mapping_usage/start_fixed_map_relocalization.sh'),'--mapping'],start_new_session=True)
+            mode = '--live-map' if directory() else '--mapping'
+            self.child=subprocess.Popen(['bash',str(ROOT.parent/'realtime_mapping_usage/start_fixed_map_relocalization.sh'),mode],start_new_session=True)
         self.create_timer(.5,self.tick)
 
     def tick(self):

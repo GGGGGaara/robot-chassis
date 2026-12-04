@@ -10,12 +10,12 @@ import numpy as np
 from PIL import Image
 import yaml
 from common import ROOT,settings,lcm_types,stop_polygon
+from live_session import directory, create
 
 
-def main():
-    c=settings();output=ROOT/'generated';output.mkdir(exist_ok=True)
-    _,_,Grid=lcm_types(c)
-    source=Path(c['navigation']['static_map_lcm']);raw=source.read_bytes()
+def saved_map(config, output):
+    _,_,Grid=lcm_types(config)
+    source=Path(config['navigation']['static_map_lcm']);raw=source.read_bytes()
     msg=Grid.lcm_decode(raw)
     cells=np.asarray(msg.data,dtype=np.int8).reshape(msg.info.height,msg.info.width)
     image=np.where(cells<0,205,np.where(cells==0,254,0)).astype(np.uint8)
@@ -26,6 +26,23 @@ def main():
     map_yaml={'image':'static_map.pgm','mode':'trinary','resolution':msg.info.resolution,
               'origin':[origin.position.x,origin.position.y,0.0],'negate':0,'occupied_thresh':.65,'free_thresh':.196}
     (output/'static_map.yaml').write_text(yaml.safe_dump(map_yaml))
+    (output/'map_source.json').write_text(json.dumps({'source':str(source),'sha256':hashlib.sha256(raw).hexdigest(),
+         'known_free':int((cells==0).sum()),'unknown':int((cells<0).sum()),'fixed_map':True},indent=2))
+
+
+def main():
+    c = settings()
+    session = directory()
+    output = session or ROOT/'generated'
+    output.mkdir(exist_ok=True)
+    if session:
+        if not c['realtime_navigation']['enabled']:
+            raise ValueError('Live-map navigation requires the realtime clearance grid')
+        if c.get('startup', {}).get('mode') != 'automatic':
+            raise ValueError('Live-map navigation cannot use a saved-map commissioning receipt')
+        create(output, float(c['realtime_navigation']['resolution_m']))
+    else:
+        saved_map(c, output)
     p=yaml.safe_load(Path('/opt/ros/humble/share/nav2_bringup/params/nav2_params.yaml').read_text())
     keep=['bt_navigator','controller_server','local_costmap','global_costmap','map_server','planner_server','velocity_smoother']
     p={k:v for k,v in p.items() if k in keep}
@@ -68,13 +85,18 @@ def main():
             cost.update(use_maximum=False,trinary_costmap=False,lethal_cost_threshold=100,unknown_cost_value=255)
             if local:cost.update(width=int(math.ceil(c['realtime_navigation']['window_m'])),height=int(math.ceil(c['realtime_navigation']['window_m'])))
         p[name]={name:{'ros__parameters':cost}}
-    p['map_server']['ros__parameters']['yaml_filename']=str(output/'static_map.yaml')
+    if session:
+        del p['map_server']
+    else:
+        p['map_server']['ros__parameters']['yaml_filename']=str(output/'static_map.yaml')
     p['planner_server']['ros__parameters'].update(expected_planner_frequency=1.,
-        GridBased={'plugin':'nav2_navfn_planner/NavfnPlanner','tolerance':.10,'use_astar':True,'allow_unknown':False})
+        GridBased={'plugin':'nav2_navfn_planner/NavfnPlanner','tolerance':.10,'use_astar':True,
+            'allow_unknown':session is None and bool(c.get('realtime_navigation',{}).get('enabled',False) and c['realtime_navigation'].get('reference_allow_unknown',True))})
     control=p['controller_server']['ros__parameters']
     control.update(controller_frequency=10.,odom_topic='/lio/odom',failure_tolerance=.3)
     control['progress_checker'].update(required_movement_radius=.15,movement_time_allowance=20.)
-    control['general_goal_checker'].update(xy_goal_tolerance=.15,yaw_goal_tolerance=.20)
+    # Stop inside the team's independent 0.20 m / 0.15 rad arrival envelope.
+    control['general_goal_checker'].update(xy_goal_tolerance=.15,yaw_goal_tolerance=.10)
     control['FollowPath']={'plugin':'nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController',
         'desired_linear_vel':robot['max_linear_mps'],'lookahead_dist':.45,'min_lookahead_dist':.30,'max_lookahead_dist':.70,
         'lookahead_time':1.5,'use_velocity_scaled_lookahead_dist':False,'transform_tolerance':.2,
@@ -106,9 +128,7 @@ def main():
         'costmap_topic':'/local_costmap/costmap_raw','footprint_topic':'/local_costmap/published_footprint',
         'wait':{'plugin':'nav2_behaviors/Wait'}}}
     (output/'nav2.yaml').write_text(yaml.safe_dump(p,sort_keys=False),encoding='utf-8')
-    (output/'map_source.json').write_text(json.dumps({'source':str(source),'sha256':hashlib.sha256(raw).hexdigest(),
-         'known_free':int((cells==0).sum()),'unknown':int((cells<0).sum()),'fixed_map':True},indent=2))
-    print('Generated static map and Humble Nav2/CollisionMonitor configuration.',flush=True)
+    print(f'Generated Nav2/CollisionMonitor configuration: {output}',flush=True)
 
 
 if __name__=='__main__':main()

@@ -35,6 +35,15 @@ class LiveEvidence(unittest.TestCase):
         q,ok=self.grid.indices(np.asarray([point]));self.assertTrue(ok[0])
         return self.grid.view(now)[q[0,1],q[0,0]]
 
+    def test_reference_unknown_may_plan_but_live_unknown_cannot_authorize_motion(self):
+        import yaml
+        from common import ROOT
+        generated=yaml.safe_load((ROOT/'generated/nav2.yaml').read_text())
+        self.assertTrue(generated['planner_server']['ros__parameters']['GridBased']['allow_unknown'])
+        self.assertTrue(generated['local_costmap']['local_costmap']['ros__parameters']['track_unknown_space'])
+        blank=np.full((120,120),-1,dtype=np.int8)
+        self.assertEqual(swept_permission(blank,[-6.,-6.],.1,[0.,0.,0.],[.03,0.],self.config),'live_unknown')
+
     def test_no_return_or_reference_cannot_create_clearance(self):
         self.grid.update(np.empty((0,3)),self.origin,[0,0,0],1.)
         self.assertTrue((self.grid.view(1.)==-1).all())

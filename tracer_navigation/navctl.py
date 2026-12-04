@@ -40,6 +40,9 @@ def main():
     parser.add_argument('coordinates',nargs='*',type=float)
     args=parser.parse_args();rclpy.init();node=Node('tracer_navigation_control')
     try:
+        if args.command in ('navigate','navigate-selected','arm') and any(
+                name.endswith('/navigation_task_server/set_parameters_atomically') for name,_ in node.get_service_names_and_types()):
+            raise RuntimeError('Use the persistent task-2 Navigate server; direct navigation/arming is disabled while it runs')
         if args.command.endswith('-selected'):
             selected=json.loads((ROOT.parent/'realtime_mapping_usage/path_preview_results/latest_path.json').read_text())
             source=json.loads((ROOT/'generated/map_source.json').read_text())

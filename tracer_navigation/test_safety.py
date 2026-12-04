@@ -26,6 +26,7 @@ class SafetyTests(unittest.TestCase):
         self.gate.estop=False;self.gate.armed=False
         self.assertEqual(self.gate.evaluate((.1,0),self.ages)[2],'disarmed')
         self.gate.armed=True
+        self.gate.config['startup']={'mode':'commissioning'}
         self.gate.config['mount']['verified']=False
         self.assertEqual(self.gate.evaluate((.1,0),self.ages,drive=True)[2],'calibration_unverified')
 
@@ -61,12 +62,13 @@ class SafetyTests(unittest.TestCase):
         self.assertTrue(np.allclose(transformed[:,2],0.,atol=1e-9))
 
     def test_independent_near_stop_ignores_floor_and_outside_points(self):
+        self.config['navigation']['near_stop_shape']='octagon'
         points=np.array([[.6,0,.3],[.45,.45,.3],[.76,0,.3],[.6,0,0],[0,0,1.3],[.6,.6,.3]])
         self.assertEqual(near_stop_count(points,self.config),2)
 
     def test_configured_stop_zone_boundary_and_shared_collision_geometry(self):
         import yaml
-        c=copy.deepcopy(self.config);c['navigation']['near_stop_radius_m']=.70
+        c=copy.deepcopy(self.config);c['navigation']['near_stop_shape']='octagon';c['navigation']['near_stop_radius_m']=.70
         self.assertEqual(near_stop_count(np.array([[.6999,0,.2],[.7001,0,.2],[0,-.6999,.2],[0,-.7001,.2]]),c),2)
         # The actual right-rear returns near 0.62 m must remain protected.
         self.assertEqual(near_stop_count(np.array([[-.14,-.60,.9]]),c),1)
@@ -78,8 +80,16 @@ class SafetyTests(unittest.TestCase):
 
     def test_stop_zone_cannot_exclude_padded_chassis(self):
         for radius in (.5,float('nan'),float('inf'),-.7):
-            c=copy.deepcopy(self.config);c['navigation']['near_stop_radius_m']=radius
+            c=copy.deepcopy(self.config);c['navigation']['near_stop_shape']='octagon';c['navigation']['near_stop_radius_m']=radius
             with self.assertRaises(ValueError):stop_polygon(c)
+
+    def test_footprint_stop_keeps_body_margin_without_remote_side_block(self):
+        c=copy.deepcopy(self.config);c['navigation']['near_stop_shape']='footprint'
+        points=np.array([[.45,0,.3],[0,.40,.3],[0,.6,.9],[.6,0,.3]])
+        self.assertEqual(near_stop_count(points,c),2)
+        np.testing.assert_allclose(np.max(np.abs(stop_polygon(c)),axis=0),[.451,.405])
+        c['navigation']['near_stop_margin_m']=.01
+        with self.assertRaises(ValueError):stop_polygon(c)
 
     def test_site_evidence_rejects_simulation_failed_stale_or_changed_tests(self):
         c=self.config;now=100000.;sha='driver';reports={}

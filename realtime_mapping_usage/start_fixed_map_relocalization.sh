@@ -14,11 +14,13 @@ unset DIMOS_MID360_PCAP
 
 MAPPING=false
 CHECK=false
+LIVE_MAP=false
 for option in "$@"; do
   case "$option" in
     --mapping) MAPPING=true ;;
     --check) CHECK=true ;;
-    *) echo '用法: start_fixed_map_relocalization.sh [--mapping] [--check]' >&2; exit 2 ;;
+    --live-map) LIVE_MAP=true; MAPPING=true ;;
+    *) echo '用法: start_fixed_map_relocalization.sh [--mapping|--live-map] [--check]' >&2; exit 2 ;;
   esac
 done
 GLOBAL_EMIT=0
@@ -46,6 +48,11 @@ OPTIONS=(
   --dense-publish-en false --pointcloud-freq 10 --odom-freq 30
   --raytracingvoxelmap.world-frame odom
   --voxel-size 0.08 --max-range 30 --emit-every 2 --global-emit-every "$GLOBAL_EMIT"
+)
+BLUEPRINTS=(mid360-fastlio-ray-trace)
+if ! $LIVE_MAP; then
+  BLUEPRINTS+=(local-map-relocalization)
+  OPTIONS+=(
   --localmaprelocalization.world-frame odom --map-frame map
   --map-file "$MAP_PATH" --relocalize-once true --reloc-interval 3
   --min-local-points 30000
@@ -59,10 +66,12 @@ OPTIONS=(
   --relocalize.min-frames 3 --relocalize.max-frames 7
   --relocalize.fitness-threshold 0.8 --relocalize.ransac-restarts 3
   --republish-loaded-map 2 --tf-interval 0.2 --tf-axes 0.2
-)
+  )
+fi
 
 CHECK_OPTIONS=()
 if $MAPPING; then CHECK_OPTIONS+=(--mapping-enabled); fi
+if $LIVE_MAP; then CHECK_OPTIONS+=(--live-map); fi
 python "$TASK_DIR/check_fixed_map_relocalization.py" "${CHECK_OPTIONS[@]}" "${OPTIONS[@]}"
 
 if $CHECK; then
@@ -73,7 +82,10 @@ if pgrep -x fastlio2_native >/dev/null || pgrep -x voxel_ray_tracing >/dev/null;
   exit 1
 fi
 
-if $MAPPING; then
+if $LIVE_MAP; then
+  echo '新场地建图：FAST-LIO 静止初始化，使用本次会话坐标。'
+  exec python -m dimos.cli.dimos --transport lcm --rerun-open web run "${BLUEPRINTS[@]}" "${OPTIONS[@]}"
+elif $MAPPING; then
   echo '固定参考地图定位＋实时三维建模：全局模型每 10 帧发布，原参考地图只读。'
 else
   echo '固定地图重定位测试：原地图只读，光追模块提供临时局部观测，全局地图发布关闭。'
@@ -90,4 +102,4 @@ echo '查看器: http://localhost:9878/?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A987
 echo '成功日志: align: fitness=... / relocalize lidar: TF ... / placed, no further attempts'
 echo '先确认墙角和门口重合，再手动缓慢移动几米。Ctrl+C 结束。'
 exec python -m dimos.cli.dimos --transport lcm --rerun-open web \
-  run mid360-fastlio-ray-trace local-map-relocalization "${OPTIONS[@]}"
+  run "${BLUEPRINTS[@]}" "${OPTIONS[@]}"

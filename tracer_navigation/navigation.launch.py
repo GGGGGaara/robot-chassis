@@ -3,8 +3,11 @@ import yaml
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from common import acceptance_error,settings
+from live_session import directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument,OpaqueFunction,ExecuteProcess
+from launch.actions import DeclareLaunchArgument,OpaqueFunction,ExecuteProcess,RegisterEventHandler,EmitEvent
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -15,10 +18,10 @@ def start(context):
     drive=LaunchConfiguration('enable_drive').perform(context).lower()=='true'
     bridge=LaunchConfiguration('bridge').perform(context).lower()=='true'
     c=settings()
-    if drive and (not c['mount']['verified'] or c['robot']['height_m'] is None):
-        raise RuntimeError('Hardware launch requires successful forward/left tests and commission.sh accept; do not bypass by editing YAML')
-    if drive and acceptance_error(c):raise RuntimeError('Hardware acceptance: '+acceptance_error(c))
-    params=str(ROOT/'generated/nav2.yaml')
+    error=acceptance_error(c) if drive else None
+    if error:raise RuntimeError('Hardware startup: '+error)
+    session = directory()
+    params=str((session or ROOT/'generated')/'nav2.yaml')
     nodes=[]
     if bridge:
         nodes.append(ExecuteProcess(cmd=[str(ROOT/'.ros_venv/bin/python'),str(ROOT/'dimos_ros_bridge.py')],output='screen'))
@@ -34,8 +37,12 @@ def start(context):
                             'max_linear_mps':c['robot']['max_linear_mps'],
                             'can_tx_period_s':c['robot']['can_tx_period_s'],
                             'system_feedback_timeout_s':c['robot']['system_feedback_timeout_s']}],output='screen'))
+    lifecycle = []
+    if session is None:
+        nodes.append(Node(package='nav2_map_server',executable='map_server',name='map_server',
+                          parameters=[params],remappings=[('map','/navigation/reference_map')] if live else [],output='screen'))
+        lifecycle.append('map_server')
     for package,executable,name,remaps in (
-        ('nav2_map_server','map_server','map_server',[('map','/navigation/reference_map')] if live else []),
         ('nav2_controller','controller_server','controller_server',[('cmd_vel','/cmd_vel_nav')]),
         ('nav2_planner','planner_server','planner_server',[]),
         ('nav2_behaviors','behavior_server','behavior_server',[]),
@@ -43,9 +50,14 @@ def start(context):
         ('nav2_velocity_smoother','velocity_smoother','velocity_smoother',[('cmd_vel','/cmd_vel_nav'),('cmd_vel_smoothed','/cmd_vel_smoothed')]),
         ('nav2_collision_monitor','collision_monitor','collision_monitor',[])):
         nodes.append(Node(package=package,executable=executable,name=name,parameters=[params],remappings=remaps,output='screen'))
+        lifecycle.append(name)
     nodes.append(Node(package='nav2_lifecycle_manager',executable='lifecycle_manager',name='navigation_lifecycle',output='screen',
-        parameters=[{'autostart':True,'node_names':['map_server','controller_server','planner_server','behavior_server','bt_navigator','velocity_smoother','collision_monitor'],'bond_timeout':4.0}]))
-    return nodes
+        parameters=[{'autostart':True,'node_names':lifecycle,'bond_timeout':4.0}]))
+    # Only this control chain is fatal; an unrelated model recorder or browser
+    # exiting must not terminate the whole system.
+    handlers=[RegisterEventHandler(OnProcessExit(target_action=node,
+        on_exit=[EmitEvent(event=Shutdown(reason='Critical navigation/control component exited'))])) for node in nodes]
+    return handlers+nodes
 
 
 def generate_launch_description():
