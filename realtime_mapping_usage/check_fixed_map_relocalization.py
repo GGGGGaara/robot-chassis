@@ -20,11 +20,11 @@ from dimos.robot.get_all_blueprints import get_by_name
 
 def main() -> None:
     mapping_enabled = '--mapping-enabled' in sys.argv[1:]
-    config_args = [arg for arg in sys.argv[1:] if arg != '--mapping-enabled']
-    blueprint = autoconnect(
-        get_by_name("mid360-fastlio-ray-trace"),
-        get_by_name("local-map-relocalization"),
-    )
+    live_map = '--live-map' in sys.argv[1:]
+    config_args = [arg for arg in sys.argv[1:] if arg not in ('--mapping-enabled', '--live-map')]
+    blueprint = get_by_name("mid360-fastlio-ray-trace")
+    if not live_map:
+        blueprint = autoconnect(blueprint, get_by_name("local-map-relocalization"))
     from dimos.cli.commands.lifecycle import DEFAULT_CONFIG_PATH
 
     config_path = DEFAULT_CONFIG_PATH
@@ -34,6 +34,15 @@ def main() -> None:
     g = parsed.global_config_values()
     if g["transport"] != "lcm" or g["replay"] or g["simulation"] or g["record"]:
         raise ValueError("Expected live LCM, no simulation/replay/recording")
+    viewer = parsed.module_kwargs('rerunbridgemodule')
+    limit = viewer['memory_limit']
+    if not limit.endswith('MB') or not limit[:-2].isdigit() or not 128 <= int(limit[:-2]) <= 1024:
+        raise ValueError('Viewer history must have an explicit bounded 128..1024MB limit')
+    rates = viewer['max_hz']
+    for topic, ceiling in {'world/lidar':2., 'world/local_map':2., 'world/global_map':.5,
+                           'world/loaded_map':.5, 'world/tf':10.}.items():
+        if not 0 < rates.get(topic,0) <= ceiling:raise ValueError('Unbounded display rate: '+topic)
+    print(f'OK display history cap: {limit}; display rates: {rates}', flush=True)
 
     for cls, config_cls in ((FastLio2, FastLio2Config), (RayTracingVoxelMap, RayTracingVoxelMapConfig)):
         config = config_cls(**parsed.module_kwargs(cls.name)).model_dump()
@@ -48,15 +57,20 @@ def main() -> None:
             raise FileNotFoundError(f"Native executable missing: {executable}")
         print(f"OK executable: {executable.resolve()}", flush=True)
 
-    reloc = parsed.module_kwargs("localmaprelocalization")
-    reloc_config = LidarConfig(**reloc)
     mapper = parsed.module_kwargs("raytracingvoxelmap")
-    if reloc["world_frame"] != "odom" or mapper["world_frame"] != "odom":
-        raise ValueError("Both localization and local observation frames must be odom")
+    if mapper["world_frame"] != "odom":
+        raise ValueError("Live mapping observations must be in odom")
     expected_emit = 10 if mapping_enabled else 0
     if mapper["global_emit_every"] != expected_emit:
         raise ValueError(f"Expected global map publication interval {expected_emit}")
     print(f"OK global model publication: every {expected_emit} frames (0 means disabled)", flush=True)
+    if live_map:
+        print("CHECK PASSED: live FAST-LIO and 3D mapper configuration; no premap opened.", flush=True)
+        return
+    reloc = parsed.module_kwargs("localmaprelocalization")
+    reloc_config = LidarConfig(**reloc)
+    if reloc["world_frame"] != "odom":
+        raise ValueError("Localization world frame must be odom")
     path = Path(reloc["map_file"])
     raw = path.read_bytes()
     cloud = PointCloud2.lcm_decode(raw)

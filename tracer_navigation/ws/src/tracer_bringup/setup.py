@@ -9,4 +9,6 @@ setup(name='tracer_bringup',version='0.3.0',packages=['tracer_bringup'],
           'lio_bridge = tracer_bringup.entry:lio_bridge',
           'model_adapter = tracer_bringup.entry:model_adapter',
           'model_recorder = tracer_bringup.entry:model_recorder',
-          'visual_demo = tracer_bringup.entry:visual_demo']})
+          'visual_demo = tracer_bringup.entry:visual_demo',
+          'nav2_adapter = tracer_bringup.nav2_adapter:main',
+          'coordinate_gateway = tracer_bringup.entry:coordinate_gateway']})

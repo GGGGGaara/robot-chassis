@@ -18,4 +18,4 @@ if (-not $canDevice.ClientIPAddress) {
     & usbipd attach --wsl Ubuntu-22.04 --busid $canDevice.BusId
     if ($LASTEXITCODE -ne 0) { throw 'WSL 转接失败，请保留报错。' }
 }
-Write-Host 'USB-CAN 转接完成。进入 Ubuntu 后运行 prepare_wsl.sh；此处没有发送底盘指令。'
+Write-Host 'USB 转接请求已完成，Linux can0 可能仍在枚举。进入 Ubuntu 后运行 prepare_wsl.sh（会等待并核对设备身份）；此处没有发送底盘指令。'

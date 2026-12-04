@@ -12,12 +12,14 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from common import settings,lcm_types,transform_matrix,cloud_xyz
 from dimos_ros_bridge import Bridge
+from live_session import directory
 
 
 class MappingBridge(Node):
     def __init__(self):
         super().__init__('mapping_model_adapter')
         self.TF,self.Cloud,_=lcm_types(settings());self.lock=threading.Lock();self.models={};self.fix=None;self.running=True
+        self.session_localization = directory() is not None
         qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE)
         self.pubs={key:self.create_publisher(PointCloud2,'/mapping/'+key+'_points',qos) for key in ('global','local')}
         self.status=self.create_publisher(String,'/mapping/status',10)
@@ -33,15 +35,19 @@ class MappingBridge(Node):
                     with self.lock:self.fix=(transform_matrix(item.transform),time.monotonic())
         def model(key,raw):
             with self.lock:self.models[key]=raw
-        bus.subscribe(re.escape('/tf#tf2_msgs.TFMessage'),tf)
+        if not self.session_localization:
+            bus.subscribe(re.escape('/tf#tf2_msgs.TFMessage'),tf)
         for key in ('global','local'):
             bus.subscribe(re.escape('/'+key+'_map#sensor_msgs.PointCloud2'),lambda ch,raw,k=key:model(k,raw))
         while self.running:bus.handle_timeout(100)
 
     def tick(self):
         with self.lock:fix=self.fix;models=self.models;self.models={}
-        if not fix or time.monotonic()-fix[1]>.5:return
-        matrix=np.linalg.inv(fix[0])
+        if self.session_localization:
+            matrix = np.eye(4)
+        else:
+            if not fix or time.monotonic()-fix[1]>.5:return
+            matrix=np.linalg.inv(fix[0])
         for key,raw in models.items():
             try:
                 cloud=self.Cloud.lcm_decode(raw);stamp=cloud.header.stamp.sec+cloud.header.stamp.nsec*1e-9

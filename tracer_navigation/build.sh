@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
+if (( $# > 1 )) || [[ -n "${1:-}" && "$1" != --live-map ]]; then
+  echo 'Usage: build.sh [--live-map]' >&2
+  exit 2
+fi
 TASK_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$TASK_DIR/ros_env.sh"
 SOURCE="$TRACER_VENDOR_ROOT"
@@ -19,4 +23,6 @@ cmake --build "$RUNTIME/sdk_build" -j4
 cmake --install "$RUNTIME/sdk_build"
 cd "$RUNTIME/ws"
 colcon build --packages-select tracer_msgs tracer_navigation_driver tracer_bringup --cmake-args -DBUILD_TESTING=OFF "-DCMAKE_PREFIX_PATH=$RUNTIME/sdk_install;/opt/ros/humble"
-"$TASK_DIR/.ros_venv/bin/python" "$TASK_DIR/generate_config.py"
+if [[ "${1:-}" != --live-map ]]; then
+  "$TASK_DIR/.ros_venv/bin/python" "$TASK_DIR/generate_config.py"
+fi

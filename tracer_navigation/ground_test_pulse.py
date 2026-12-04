@@ -13,19 +13,21 @@ from sensor_msgs.msg import PointCloud2
 from rclpy.qos import qos_profile_sensor_data
 from tracer_msgs.msg import TracerStatus
 from common import ROOT,settings,config_fingerprint,driver_fingerprint,software_fingerprint,pulse_profile,cloud_xyz,near_stop_count
+from pulse_metrics import summarize
 
 
 class Pulse(Node):
     def __init__(self):
         super().__init__('ground_test_pulse')
         self.flags={};self.checked=None;self.safety=None;self.feedback=None
+        self.commands=[];self.wheels=[];self.record_motion=False
         self.input=self.create_publisher(Twist,'/cmd_vel_nav',10)
         self.output=self.create_publisher(Twist,'/tracer/cmd_vel',10)
         for topic,key in (('/navigation/localization_valid','pose'),('/navigation/perception_valid','cloud'),('/tracer/ready','feedback')):
             self.create_subscription(Bool,topic,lambda m,k=key:self.flags.update({k:(time.monotonic(),m.data)}),10)
         self.create_subscription(Twist,'/cmd_vel_collision_checked',lambda m:setattr(self,'checked',(time.monotonic(),m)),10)
         self.create_subscription(String,'/navigation/safety_status',lambda m:setattr(self,'safety',(time.monotonic(),json.loads(m.data))),10)
-        self.create_subscription(TracerStatus,'/tracer_status',lambda m:setattr(self,'feedback',(time.monotonic(),m)),10)
+        self.create_subscription(TracerStatus,'/tracer_status',self.wheel_feedback,10)
         self.active_goals=False
         self.cloud_time=0.;self.near_points=0;self.config=settings()
         self.create_subscription(PointCloud2,'/points_navigation',self.cloud,qos_profile_sensor_data)
@@ -44,6 +46,11 @@ class Pulse(Node):
 
     def zero(self):
         self.input.publish(Twist());self.output.publish(Twist())
+        if self.record_motion:self.commands.append([time.monotonic(),0.,0.])
+
+    def wheel_feedback(self,msg):
+        now=time.monotonic();self.feedback=(now,msg)
+        if self.record_motion:self.wheels.append([now,float(msg.linear_velocity),float(msg.angular_velocity)])
 
     def health(self):
         now=time.monotonic()
@@ -105,6 +112,7 @@ def main():
             if abs(node.checked[1].linear.x)+abs(node.checked[1].angular.z)<=.001:raise RuntimeError('collision_zone_blocked')
         print(f'开始一次 {args.direction} 测试：前进上限 0.03 m/s、转动上限 0.10 rad/s，最长 1 秒。',flush=True)
         start=time.monotonic();speeds=[];turns=[];blocked=0
+        node.record_motion=True
         while time.monotonic()-start<1.:
             node.step(*target)
             if driver.poll() is not None:raise RuntimeError('Driver exited during test')
@@ -120,6 +128,7 @@ def main():
                 if abs(checked.linear.x)>.001 or checked.angular.z*target[1]<-1e-6:raise RuntimeError('Unexpected translation/turn direction')
                 v=0.;w=max(-.10,min(.10,checked.angular.z))
             msg=Twist();msg.linear.x=v;msg.angular.z=w;node.output.publish(msg)
+            node.commands.append([time.monotonic(),v,w])
             if abs(v)+abs(w)<=1e-6:blocked+=1
             speeds.append(float(node.feedback[1].linear_velocity))
             turns.append(float(node.feedback[1].angular_velocity))
@@ -134,7 +143,7 @@ def main():
         if not stopped:raise RuntimeError('Stop feedback not confirmed: use physical estop immediately')
         report['passed']=bool(movement)
         if not movement:raise RuntimeError('No clear wheel motion detected; do not increase speed automatically')
-        print('轮速反馈已回到零附近。请现场核对方向和实际停车情况。',flush=True)
+        print('轮速反馈已回到零附近。此项为限时速度脉冲，不保证走满 3 cm；请现场测量距离并核对停车。',flush=True)
     except (Exception,KeyboardInterrupt) as error:
         report['error']=repr(error);node.zero()
         print('测试停止：'+str(error)+'；如车辆未停，立即按物理急停。',flush=True)
@@ -150,6 +159,9 @@ def main():
                 # kill it and assume an untested firmware timeout will brake.
                 report['driver_shutdown_pending']=True
                 print('驱动未退出；立即确认车辆静止并按物理急停，再处理驱动。',flush=True)
+        if node.record_motion:
+            report.update(summarize(node.commands,node.wheels))
+            report['command_trace']=node.commands;report['wheel_feedback_trace']=node.wheels
         (ROOT/'ground_test_result.json').write_text(json.dumps(report,indent=2))
         (ROOT/f'ground_test_{args.direction}.json').write_text(json.dumps(report,indent=2))
         log.close();node.destroy_node()

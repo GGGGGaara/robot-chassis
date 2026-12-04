@@ -14,3 +14,5 @@ def lio_bridge():run('dimos_ros_bridge.py')
 def model_adapter():run('ros_mapping_bridge.py')
 def model_recorder():run('ros_model_recorder.py')
 def visual_demo():run('demo_visualization.py')
+
+def coordinate_gateway():run('coordinate_gateway.py')

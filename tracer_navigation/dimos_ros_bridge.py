@@ -19,12 +19,14 @@ from tf2_ros import TransformBroadcaster, StaticTransformBroadcaster
 from scipy.spatial.transform import Rotation
 
 from common import settings,lcm_types,mount_matrix,transform_matrix,planar,cloud_xyz,filter_cloud
+from live_session import directory
 
 
 class Bridge(Node):
     def __init__(self):
         super().__init__('dimos_ros_bridge')
         self.config=settings()
+        self.session_localization = directory() is not None
         self.TF,self.Cloud,_=lcm_types(self.config)
         self.mount=mount_matrix(self.config)
         self.lock=threading.Lock()
@@ -38,6 +40,8 @@ class Bridge(Node):
         self.tf=TransformBroadcaster(self)
         self.static=StaticTransformBroadcaster(self)
         self.static.sendTransform(self.tf_msg(self.mount,'base_link','mid360_link',self.get_clock().now().to_msg()))
+        if self.session_localization:
+            self.static.sendTransform(self.tf_msg(np.eye(4),'map','odom',self.get_clock().now().to_msg()))
         self.odom=self.create_publisher(Odometry,'/lio/odom',20)
         self.points=self.create_publisher(PointCloud2,'/points_navigation',qos_profile_sensor_data)
         self.sensor_points=self.create_publisher(PointCloud2,'/points_navigation_sensor',qos_profile_sensor_data)
@@ -47,7 +51,8 @@ class Bridge(Node):
         self.create_timer(.02,self.tick)
         self.running=True
         threading.Thread(target=self.listen,daemon=True).start()
-        self.get_logger().info('LCM subscribe-only bridge: approximate 45-degree forward mounting; base TF owns odom->base_link')
+        self.get_logger().info(f'LCM subscribe-only bridge: configured mount pitch={self.config["mount"]["pitch_deg"]:.3f} deg, '
+                               f'verified={self.config["mount"]["verified"]}; base TF owns odom->base_link')
 
     def listen(self):
         bus=lcm.LCM()
@@ -59,7 +64,7 @@ class Bridge(Node):
                 with self.lock:
                     if pair==('odom','mid360_link'):
                         self.poses.append((stamp,transform_matrix(item.transform),time.monotonic()))
-                    elif pair==('odom','map'):
+                    elif pair==('odom','map') and not self.session_localization:
                         self.fix=(transform_matrix(item.transform),time.monotonic())
         def cloud(channel,raw):
             with self.lock: self.pending.append((raw,time.monotonic()))
@@ -80,16 +85,15 @@ class Bridge(Node):
     def tick(self):
         now=time.monotonic()
         with self.lock:
-            poses=list(self.poses);fix=self.fix;pending=None
-            # Publish the original timestamp only after corresponding odometry
-            # has had time to arrive and reach ROS TF consumers. Never restamp
-            # an old cloud as new or extrapolate the robot pose into the future.
-            while self.pending and now-self.pending[0][1]>=.08:
-                pending=self.pending.popleft()
+            poses=list(self.poses);fix=self.fix
+            while self.pending and now-self.pending[0][1]>.35:
+                self.pending.popleft()
+            pending=list(self.pending)
         good_pose=False
+        session = getattr(self, 'session_localization', False)
         if poses:
             stamp,raw,received=poses[-1]
-            good_pose=now-received<.3 and fix is not None and now-fix[1]<.5
+            good_pose=now-received<.3 and (session or (fix is not None and now-fix[1]<.5))
             if stamp!=self.last_pose:
                 self.last_pose=stamp
                 current=planar(raw@np.linalg.inv(self.mount))
@@ -97,7 +101,7 @@ class Bridge(Node):
                 ros_stamp.sec=int(stamp);ros_stamp.nanosec=int((stamp-int(stamp))*1e9)
                 odom_tf=self.tf_msg(current,'odom','base_link',ros_stamp)
                 transforms=[odom_tf]
-                if good_pose:
+                if good_pose and not session:
                     placed=planar(np.linalg.inv(fix[0])@raw@np.linalg.inv(self.mount))
                     transforms.append(self.tf_msg(placed@np.linalg.inv(current),'map','odom',ros_stamp))
                 self.tf.sendTransform(transforms)
@@ -111,17 +115,37 @@ class Bridge(Node):
                         msg.twist.twist.angular.z=float(math.atan2(change[1,0],change[0,0])/dt)
                 self.previous=(stamp,current)
                 self.odom.publish(msg)
-        if pending:
+        selected=None
+        for raw,received in reversed(pending):
             try:
-                cloud=self.Cloud.lcm_decode(pending[0]);stamp=cloud.header.stamp.sec+cloud.header.stamp.nsec*1e-9
+                candidate=self.Cloud.lcm_decode(raw)
+                stamp=candidate.header.stamp.sec+candidate.header.stamp.nsec*1e-9
+                # Wait for odometry to bracket capture time, then publish the
+                # original stamp after TF. Downstream TF buffers can wait for
+                # transport delivery; no fixed wall-clock delay is necessary.
+                if (candidate.header.frame_id=='mid360_link' and 0<=time.time()-stamp<.35
+                        and poses and poses[0][0]<=stamp<=poses[-1][0]):
+                    selected=(candidate,stamp,received)
+                    break
+            except Exception as error:
+                self.get_logger().error(f'Cloud decode rejected: {error}')
+        if selected is not None:
+            cloud,stamp,received=selected
+            with self.lock:
+                while self.pending and self.pending[0][1]<=received:
+                    self.pending.popleft()
+            try:
                 xyz=cloud_xyz(cloud)
                 # We only accept this known sensor frame, never relabel world points.
-                self.cloud_ok=(cloud.header.frame_id=='mid360_link' and len(xyz)>=200 and abs(time.time()-stamp)<.35)
+                self.cloud_ok=(len(xyz)>=200 and 0<=time.time()-stamp<.35)
                 if self.cloud_ok:
-                    self.raw_points.publish(self.ros_cloud(xyz,'mid360_link',stamp))
+                    raw_msg=self.ros_cloud(xyz,'mid360_link',stamp)
+                    raw_msg.header.stamp.sec=cloud.header.stamp.sec
+                    raw_msg.header.stamp.nanosec=cloud.header.stamp.nsec
+                    self.raw_points.publish(raw_msg)
                     base=filter_cloud(xyz,self.config)
                     msg=PointCloud2();msg.header.frame_id='base_link'
-                    msg.header.stamp.sec=int(stamp);msg.header.stamp.nanosec=int((stamp-int(stamp))*1e9)
+                    msg.header.stamp=raw_msg.header.stamp
                     msg.height=1;msg.width=len(base);msg.is_bigendian=False;msg.is_dense=True
                     msg.fields=[PointField(name=k,offset=i*4,datatype=PointField.FLOAT32,count=1) for i,k in enumerate(('x','y','z'))]
                     msg.point_step=12;msg.row_step=12*len(base);msg.data=base.astype('<f4').tobytes()

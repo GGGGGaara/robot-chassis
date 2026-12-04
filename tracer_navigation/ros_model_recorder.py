@@ -25,6 +25,7 @@ class ModelRecorder(Node):
         self.output=Path(output) if output else ROOT/'model_sessions'/('ros2_'+datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:8])
         self.output.mkdir(parents=True,exist_ok=True)
         self.pending=None;self.last_save=0.;self.saved=[]
+        self.last_receive=0.;self.last_metadata=None;self.recording_error=None
         self.status=self.create_publisher(String,'/mapping/recorder_status',10)
         self.create_subscription(PointCloud2,'/mapping/global_points',self.receive,QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE))
         self.create_timer(1.,self.tick)
@@ -33,14 +34,23 @@ class ModelRecorder(Node):
     def receive(self,msg):
         stamp=msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9
         if msg.header.frame_id=='map' and 0<=time.time()-stamp<2. and msg.width*msg.height>0:
-            self.pending=(msg,stamp)
+            self.pending=(msg,stamp);self.last_receive=time.monotonic()
 
     def tick(self):
-        if time.monotonic()-self.last_save>=self.interval:self.save()
+        if time.monotonic()-self.last_save>=self.interval:
+            previous=self.last_save
+            try:
+                self.save()
+                if self.last_save!=previous:self.recording_error=None
+            except (OSError,ValueError) as error:
+                self.recording_error=str(error);self.get_logger().error('Model save failed: '+str(error))
+        state='error' if self.recording_error else 'recording' if time.monotonic()-self.last_receive<2. else 'waiting_points'
+        self.status.publish(String(data=json.dumps({'status':state,'error':self.recording_error,'latest':self.last_metadata})))
 
     def save(self):
         if self.pending is None:return
         msg,stamp=self.pending;self.pending=None
+        if not 0<=time.time()-stamp<2.:return
         xyz=cloud_xyz(msg);name='model_'+str(int(stamp*1e9));temp=self.output/(name+'.tmp');final=self.output/name
         temp.mkdir();write_ply(temp/'model_map.ply',xyz)
         from rclpy.serialization import serialize_message
@@ -56,6 +66,7 @@ class ModelRecorder(Node):
             for item in old.iterdir():item.unlink()
             old.rmdir()
         self.last_save=time.monotonic()
+        self.last_metadata=metadata
         if rclpy.ok():self.status.publish(String(data=json.dumps({'status':'saved','directory':str(final),**metadata})))
 
 
