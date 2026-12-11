@@ -2,6 +2,8 @@
 
 本目录包含底盘安全状态机与仿真、SEER RoboKit 只读状态接口、前后雷达融合、反馈里程计，以及从空图启动的 ROS 2 SLAM。实车低速往返的结果见[阶段一验收记录](docs/stage1-validation.md)。
 
+后续开发与实车验收见[任务二实施计划](docs/task2-plan.md)。
+
 ## 无设备验证
 
 需要 Python 3.10+。从本目录运行。
