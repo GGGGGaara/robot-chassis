@@ -1,5 +1,7 @@
 # TRACER 2.0：ROS 2 导航与三维建模
 
+移动底盘工程入口：[TRACER 2.0](tracer_navigation/README.md) · [埃斯顿底盘阶段一](eston_robot/README.md)
+
 团队基线：2026-10-27。已有 Ubuntu 22.04 + ROS 2 Humble + Nav2 的队友，从 [团队接手入口](docs/team/README.md) 开始；先补 RViz / 示例与工程环境，再接真实建图数据。
 
 ## 当前能力
