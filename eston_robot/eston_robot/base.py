@@ -36,6 +36,10 @@ class Feedback:
     ready: bool
     estop: bool
     fault: bool
+    wheels_stopped: bool | None = None
+
+    def stationary(self):
+        return self.velocity.stationary() and self.wheels_stopped is not False
 
 
 class BaseController:
@@ -77,13 +81,16 @@ class BaseController:
         if self.enabled and (not sample.ready or sample.estop or sample.fault):
             self.stop(now)
         if self.stop_after is not None and sample.received_at > self.stop_after:
-            if sample.velocity.stationary():
+            if sample.stationary() and sample.ready and not sample.estop and not sample.fault:
                 if self.still_since is None:
                     self.still_since = sample.received_at
                 self.still_samples += 1
             else:
                 self.still_since, self.still_samples = None, 0
         return True
+
+    def invalidate_stillness(self):
+        self.still_since, self.still_samples = None, 0
 
     def fresh(self, now):
         return self.feedback is not None and 0 <= now - self.feedback.received_at < self.feedback_timeout
@@ -92,7 +99,7 @@ class BaseController:
         return self.fresh(now) and self.feedback.ready and not self.feedback.estop and not self.feedback.fault
 
     def enable(self, now):
-        if self.enabled or not self.healthy(now) or not self.feedback.velocity.stationary():
+        if self.enabled or not self.healthy(now) or not self.feedback.stationary():
             return False
         if self.stop_after is not None and not self.stop_confirmed(now):
             return False
@@ -130,7 +137,7 @@ class BaseController:
         return self.command if self.enabled else STOP
 
     def stop_confirmed(self, now):
-        return (not self.enabled and self.fresh(now) and self.still_samples >= 3
+        return (not self.enabled and self.healthy(now) and self.still_samples >= 3
                 and self.feedback.received_at - self.still_since >= .15)
 
 

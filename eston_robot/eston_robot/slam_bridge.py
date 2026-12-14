@@ -59,7 +59,7 @@ class Bridge(Node):
         self.mounts = None
         self.scan_times = None
 
-    def publish_status(self, status):
+    def publish_status(self, status, *, publish_merged=True):
         if status.get("ret_code") != 0:
             raise ValueError("SRC status request failed")
         scans = scans_from_status(status)
@@ -87,7 +87,8 @@ class Bridge(Node):
         self.odom.publish(odom)
         for name, scan in scans.items():
             self.lasers[name].publish(laser_scan(stamp, FRAMES[name], scan_ranges(scan[4], -95., 381), -95.))
-        self.combined.publish(laser_scan(stamp, BASE, merged_ranges(scans), -180.))
+        if publish_merged:
+            self.combined.publish(laser_scan(stamp, BASE, merged_ranges(scans), -180.))
 
 
 def main():
