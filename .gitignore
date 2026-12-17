@@ -3,6 +3,8 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/eston_robot/
+!/eston_robot/**
 !/PROJECT_STATUS.md
 !/CONTRIBUTING.md
 !/THIRD_PARTY.md

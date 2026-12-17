@@ -1,0 +1,18 @@
+slam_toolbox:
+  ros__parameters:
+    mode: mapping
+    odom_frame: eston_odom
+    map_frame: eston_map
+    base_frame: eston_base
+    scan_topic: /eston/scan
+    resolution: 0.05
+    map_update_interval: 1.0
+    first_map_only: false
+    transform_publish_period: 0.05
+    minimum_time_interval: 0.15
+    minimum_travel_distance: 0.15
+    minimum_travel_heading: 0.15
+    min_laser_range: 0.05
+    max_laser_range: 20.5
+    use_scan_matching: true
+    throttle_scans: 1
