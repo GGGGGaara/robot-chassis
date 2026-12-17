@@ -18,7 +18,7 @@ from nav_msgs.msg import OccupancyGrid
 from rclpy.qos import DurabilityPolicy, QoSProfile
 import yaml
 
-from .box_monitor import BOUNDS, LAYERS, Monitor, crop, endpoints, inside, scene_changed
+from .box_monitor import BOUNDS, LAYERS, ChargeObservation, Monitor, capture_allowed, crop, endpoints, inside, scene_changed
 from .slam_bridge import Bridge
 from .slam_input import scans_from_status, merged_ranges
 from .src_drive import DriveSample, SrcDrive
@@ -60,7 +60,7 @@ def load_scene(path):
 def run(args, out, node, children, log):
     monitor = Monitor(args.roi)
     template = load_scene(args.scene) if args.scene else None
-    src = None if template else SrcDrive(args.host, args.bind)
+    src = None if template else SrcDrive(args.host, args.bind, motion=False)
     began = clock()
     wall = time.time_ns()
     last = None
@@ -73,6 +73,7 @@ def run(args, out, node, children, log):
     reference = None
     changed = False
     merged_count = 0
+    charge = ChargeObservation() if args.manual_charge_only else None
     previous_scan = None
     resumed = None
     mode = "synthetic_on_recorded_scene" if template else "physical_read_only"
@@ -104,7 +105,10 @@ def run(args, out, node, children, log):
         report.update(platform=mode, session=out.name, start_ns=began, start_unix_ns=wall,
                       outcome=result, samples=tick, skipped_spikes=skipped,
                       max_gap_ms=max_gap_ns/1e6, merged_count=merged_count,
-                      resumed_ns=resumed, stationary_profile=args.stationary_profile)
+                      resumed_ns=resumed, stationary_profile=args.stationary_profile,
+                      manual_charge_only=args.manual_charge_only, motion_enabled=False,
+                      resume_trigger=("continuous" if not args.stationary_profile else
+                                      "roi_3_hits" if charge else "scene_changed"))
         tmp = out/"report.tmp"
         tmp.write_text(json.dumps(report, indent=2)+"\n")
         try:
@@ -145,12 +149,22 @@ def run(args, out, node, children, log):
                 checked = check.update(raw, sample)
                 record(t, "src", source_ns=stamps, wheels=sample.motor_speeds,
                        encoder_rates=checked.rates, wheel_check=checked.verdict,
+                       charging=raw["charging"], manual_charge=raw.get("manual_charge"),
+                       battery=raw.get("battery_level"), locked=raw["current_lock"]["locked"],
+                       has_task=bool(raw["task_id"]), manual_block=raw["manualBlock"],
+                       blocked=raw["blocked"], is_stop=raw["is_stop"],
+                       motor_stop=[m["stop"] for m in raw["motor_info"]],
                        positions=[m.get("position") for m in raw["motor_info"]],
                        velocity=[fb.velocity.x, fb.velocity.y, fb.velocity.yaw],
                        stationary=fb.stationary(), ready=fb.ready, fault=fb.fault, estop=fb.estop,
                        hits=hits, mount=front[:4], beams=front[4],
                        rear_mount=scans["laser1"][:4], rear_beams=scans["laser1"][4])
-                if not fb.ready or fb.fault or fb.estop or checked.unsafe:
+                if charge:
+                    if not charge.accept(raw, sample, checked):
+                        record(t, "omitted", reason="parked_sample_recheck")
+                        skipped += 1
+                        continue
+                elif not capture_allowed(raw, fb) or checked.unsafe:
                     raise RuntimeError("invalid feedback: "+checked.verdict)
                 if (checked.hold and raw["is_stop"] and all(m["stop"] for m in raw["motor_info"])
                         and max(map(abs, checked.rates)) < .005):
@@ -178,7 +192,8 @@ def run(args, out, node, children, log):
                     reference = previous_scan
                 previous_scan = np.asarray(merged_ranges(scans))
                 if reference is not None and not changed:
-                    changed = scene_changed(reference, previous_scan)
+                    # Ignore unrelated scene changes while waiting at the charger.
+                    changed = (len(hits) >= 3 if charge else scene_changed(reference, previous_scan))
                     if changed:
                         resumed = t
                 publish = reference is None or changed
@@ -200,7 +215,7 @@ def run(args, out, node, children, log):
                 save()
                 (out/"ready").touch()
                 print("Baseline recorded. Place box now.", flush=True)
-            if ready and check.pending is None and ((out/"capture").exists() or
+            if ready and check.pending is None and (not charge or charge.pending is None) and ((out/"capture").exists() or
                           (template and now-monitor.baseline > (10+args.wait)*1e9)):
                 result = "saved"
                 break
@@ -235,7 +250,11 @@ def main():
     parser.add_argument("--roi", nargs=4, type=float, default=BOUNDS)
     parser.add_argument("--wait", type=float, default=1., help="offline baseline wait in seconds")
     parser.add_argument("--stationary-profile", action="store_true")
+    parser.add_argument("--manual-charge-only", action="store_true",
+                        help="only collect while stationary on manual charge, with no control channel")
     args = parser.parse_args()
+    if args.manual_charge_only and not args.host:
+        parser.error("manual-charge-only requires a physical read-only source")
     if not math.isfinite(args.wait) or args.wait < 0:
         parser.error("invalid wait")
     if args.host and not args.bind:

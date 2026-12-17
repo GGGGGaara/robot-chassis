@@ -37,6 +37,62 @@ def scene_changed(reference, current):
     return bool(np.any(nearer & np.roll(nearer, 1) & np.roll(nearer, -1)))
 
 
+def capture_allowed(raw, feedback, *, manual_charge=False):
+    """Data collection only. Never alter the drive controller's ready flag."""
+    if feedback.estop or feedback.fault:
+        return False
+    if not manual_charge:
+        return feedback.ready
+    return charge_conditions(raw, feedback) and feedback.stationary() and feedback.wheels_stopped is True
+
+
+def charge_conditions(raw, feedback):
+    return (not feedback.estop and not feedback.fault and raw.get("charging") is True and raw.get("manual_charge") is True
+            and raw["current_lock"]["locked"] is False and raw["task_id"] == ""
+            and raw["manualBlock"] is True and raw["blocked"] is False)
+
+
+class ChargeObservation:
+    """Reject motion and omit a single contradictory sample during passive capture."""
+
+    def __init__(self):
+        self.origin = None
+        self.good = 0
+        self.pending = None
+
+    def accept(self, raw, sample, check):
+        fb = sample.feedback
+        motors = {m["motor_name"]: m for m in raw["motor_info"]}
+        pos = tuple(motors[k]["position"] for k in ("LeftMotor", "RightMotor"))
+        if self.origin is None:
+            self.origin = pos
+        if (not charge_conditions(raw, fb) or raw["is_stop"] is not True
+                or any(m["stop"] is not True for m in motors.values())
+                or not all(math.isfinite(x) and abs(x-y) <= .003 for x,y in zip(pos,self.origin))
+                or (check.rates and max(map(abs, check.rates)) >= .005)
+                or (check.unsafe and check.verdict != "unverified_spike")):
+            raise RuntimeError("charge interlock or encoder motion")
+        now = fb.received_at
+        quiet = capture_allowed(raw, fb, manual_charge=True)
+        confirmed = check.rates and max(map(abs, check.rates)) < .001
+        if self.pending is not None:
+            if not (quiet and confirmed and check.verdict == "normal"
+                    and 0 < now-self.pending <= .15):
+                raise RuntimeError("failed parked sample recheck")
+            self.pending = None
+        if not quiet:
+            if (self.good < 5 or not confirmed or abs(fb.velocity.y) >= .005
+                    or min(map(abs, sample.motor_speeds)) >= .005
+                    or (max(map(abs, sample.motor_speeds)) < .005
+                        and (abs(fb.velocity.x) > .005 or abs(fb.velocity.yaw) > .025))):
+                raise RuntimeError("stationary state not verified")
+            self.pending = now
+            self.good = 0
+            return False
+        self.good = self.good+1 if confirmed else 0
+        return True
+
+
 class Monitor:
     """Baseline, first sustained echo, and independent per-layer change times."""
 

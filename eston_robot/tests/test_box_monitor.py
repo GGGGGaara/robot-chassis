@@ -4,6 +4,97 @@ import numpy as np
 from eston_robot.box_monitor import LAYERS, Monitor, crop, scene_changed
 
 
+class ChargeTests(unittest.TestCase):
+    def test_charging_never_grants_motion(self):
+        from test_src_drive import response
+        from eston_robot.src_drive import DriveSample, SrcDrive
+        from eston_robot.box_monitor import capture_allowed
+        from eston_robot.base import BaseController
+        raw = dict(response(), charging=True, manual_charge=True)
+        fb = DriveSample.parse(raw, 1.).feedback
+        self.assertFalse(fb.ready)
+        self.assertFalse(capture_allowed(raw, fb))
+        self.assertTrue(capture_allowed(raw, fb, manual_charge=True))
+        self.assertIsNone(SrcDrive("127.0.0.1", motion=False).control)
+        base = BaseController(linear_limit=.035, lateral_limit=0., angular_limit=.1)
+        base.update_feedback(fb, 1.)
+        self.assertFalse(base.enable(1.))
+
+    def test_charge_requires_static_healthy_feedback(self):
+        from test_src_drive import response
+        from eston_robot.src_drive import DriveSample
+        from eston_robot.box_monitor import capture_allowed
+        for change in (dict(charging=False),dict(manual_charge=False),dict(is_stop=False),
+                       dict(blocked=True),dict(manualBlock=False),dict(current_lock=dict(locked=True)),
+                       dict(vx=.02),dict(task_id="active"),dict(emergency=True),dict(errors=[1])):
+            raw = dict(response(), charging=True, manual_charge=True)
+            raw.update(change)
+            with self.subTest(change=change):
+                self.assertFalse(capture_allowed(raw,DriveSample.parse(raw,1.).feedback,
+                                                 manual_charge=True))
+        raw = dict(response(.03),charging=True,manual_charge=True)
+        self.assertFalse(capture_allowed(raw,DriveSample.parse(raw,1.).feedback,manual_charge=True))
+
+
+    def test_simultaneous_charge_spike_aborts_even_with_stop_flags(self):
+        from test_src_drive import response
+        from eston_robot.src_drive import DriveSample
+        from eston_robot.box_monitor import ChargeObservation
+        from eston_robot.wheel_check import WheelCheck
+        observer, wheels = ChargeObservation(), WheelCheck()
+        for tick in range(1, 9):
+            raw = dict(response(), charging=True, manual_charge=True)
+            for motor in raw["motor_info"]:
+                motor["position"] = 0.
+                motor["header"]["data_nsec"] = tick * 100_000_000
+            if tick == 8:
+                raw["motor_info"][0]["speed"] = .209110975
+                raw["motor_info"][1]["speed"] = .206603393
+                raw["vx"] = .2079
+            sample = DriveSample.parse(raw, tick/10)
+            checked = wheels.update(raw, sample)
+            if tick == 8:
+                self.assertEqual(checked.verdict, "overspeed")
+                with self.assertRaises(RuntimeError):
+                    observer.accept(raw, sample, checked)
+            else:
+                self.assertTrue(observer.accept(raw, sample, checked))
+
+    def test_parked_observation_rechecks_without_publishing_spikes(self):
+        from test_src_drive import response
+        from eston_robot.src_drive import DriveSample
+        from eston_robot.box_monitor import ChargeObservation
+        from eston_robot.wheel_check import WheelCheck
+
+        def frame(t, speed=0., displacement=0., **flags):
+            raw = dict(response(), charging=True, manual_charge=True)
+            raw.update(flags)
+            for motor in raw["motor_info"]:
+                motor["position"] = displacement
+                motor["header"]["data_nsec"] = round(t*1e9)
+            raw["motor_info"][0]["speed"] = speed
+            raw["vx"] = speed/2
+            sample = DriveSample.parse(raw,t)
+            return observer.accept(raw,sample,wheels.update(raw,sample))
+
+        for end in ("quiet", "repeat", "late", "movement", "fault", "unplug", "stop"):
+            with self.subTest(end=end):
+                observer, wheels = ChargeObservation(), WheelCheck()
+                for i in range(1,8):
+                    self.assertTrue(frame(i/10))
+                self.assertFalse(frame(.8,.432))
+                if end == "quiet":
+                    self.assertTrue(frame(.9))
+                    self.assertIsNone(observer.pending)
+                    continue
+                with self.assertRaises(RuntimeError):
+                    frame(1. if end == "late" else .9,
+                          speed=.006 if end == "repeat" else 0.,
+                          displacement=.001 if end == "movement" else 0.,
+                          emergency=end == "fault", charging=end != "unplug",
+                          is_stop=end != "stop")
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         self.m = Monitor()
