@@ -59,3 +59,15 @@ class BeamHistory:
                for key in ("laser_front", "laser_rear")):
             return []
         return [fan for frames in active.values() for _,fan in frames]
+
+
+def overlay_hits(grid, origin, resolution, fans):
+    """Overlay recent endpoints in place without clearing unknown or SLAM obstacles."""
+    # All recent endpoints take priority over supported free rays.
+    for (x0,y0,heading), bearings, distances in fans:
+        hits = np.isfinite(distances) & (distances >= .05) & (distances <= 4.)
+        angles = bearings[hits] + heading
+        x = np.floor((x0 + distances[hits]*np.cos(angles)-origin[0])/resolution).astype(int)
+        y = np.floor((y0 + distances[hits]*np.sin(angles)-origin[1])/resolution).astype(int)
+        inside = (0 <= x) & (x < grid.shape[1]) & (0 <= y) & (y < grid.shape[0])
+        grid[y[inside],x[inside]] = 100

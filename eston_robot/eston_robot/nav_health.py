@@ -15,7 +15,7 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .exploration_grid import BeamHistory, project_cells
+from .exploration_grid import BeamHistory, overlay_hits, project_cells
 from .observed_step import fine_forward_grid, mark_observed
 
 
@@ -64,7 +64,7 @@ class NavigationHealth(Node):
                  and sum(math.isfinite(value) and msg.range_min <= value <= msg.range_max
                          for value in msg.ranges) >= 8)
         self.remember(name, msg.header, valid)
-        if self.rolling and valid and name in self.seen:
+        if self.exploration is not None and valid and name in self.seen:
             queue = self.scans.setdefault(name, deque(maxlen=8))
             if not queue or self.scan_stamp(msg) > self.scan_stamp(queue[-1]):
                 queue.append(msg)
@@ -95,8 +95,9 @@ class NavigationHealth(Node):
                 c + math.floor((-half_span-c)/info.resolution)*info.resolution for c in (p.x, p.y))
         fixed = project_cells(source, (p.x, p.y), info.resolution,
                               side=side, window_origin=self.exploration_origin)
-        if self.rolling:
-            fixed = self.merge_live_observations(fixed, self.exploration_origin, info.resolution, msg.header)
+        fixed = self.merge_live_observations(fixed, self.exploration_origin, info.resolution, msg.header)
+        if fixed is None:
+            return
         self.exploration.publish(self.grid_message(msg.header, fixed, self.exploration_origin,
                                                    info.resolution))
 
@@ -113,15 +114,15 @@ class NavigationHealth(Node):
 
     def merge_live_observations(self, grid, origin, resolution, header):
         if not all(self.recent(name, .25) for name in ("laser_front", "laser_rear")):
-            return grid
+            return grid if self.rolling else None
         try:
             transform = self.tf.lookup_transform("eston_map", "eston_odom", Time()).transform
             center = self.tf.lookup_transform("eston_map", "eston_base", Time()).transform.translation
         except TransformException:
-            return grid
+            return grid if self.rolling else None
         p, q = transform.translation, transform.rotation
         if not all(map(math.isfinite, (p.x,p.y,q.z,q.w,center.x,center.y))):
-            return grid
+            return grid if self.rolling else None
         self.beam_history.set_alignment((p.x,p.y,2*math.atan2(q.z,q.w)))
         now = self.get_clock().now().nanoseconds * 1e-9
         for name, queue in self.scans.items():
@@ -148,14 +149,11 @@ class NavigationHealth(Node):
             for stamp, fan in reversed(resolved):
                 self.beam_history.add(name, stamp, fan)
         fans = self.beam_history.current(now)
-        # All recent endpoints take priority over supported free rays.
-        for (x0,y0,heading), bearings, distances in fans:
-            hits = np.isfinite(distances) & (distances >= .05) & (distances <= 4.)
-            angles = bearings[hits] + heading
-            x = np.floor((x0 + distances[hits]*np.cos(angles)-origin[0])/resolution).astype(int)
-            y = np.floor((y0 + distances[hits]*np.sin(angles)-origin[1])/resolution).astype(int)
-            inside = (0 <= x) & (x < grid.shape[1]) & (0 <= y) & (y < grid.shape[0])
-            grid[y[inside],x[inside]] = 100
+        if not fans and not self.rolling:
+            return None
+        overlay_hits(grid, origin, resolution, fans)
+        if not self.rolling:
+            return grid
         position = (center.x, center.y)
         observed = mark_observed(grid, origin, resolution, fans, position)
         fine = fine_forward_grid(observed, origin, resolution, fans, position)

@@ -30,3 +30,20 @@
 4. 验证障碍出现后的原路径、更新路径和实际轨迹，再按原起点标记验收绕架、具名地点和异常场景。保留失败原因、版本和复现步骤。
 
 [任务二任务书](02-navigation.md) · [团队最新任务书](https://github.com/xiaoaozuio/future-classroom-ros2/blob/main/docs/tasks/02-navigation.md) · [既有新场地探索说明](https://github.com/GGGGGaara/robot-chassis/blob/codex/realtime-floor-navigation/docs/team/TASK2_LIVE_MAP.md)
+
+## 阶段 3 离线验证（2026-12-15）
+
+探索模式在固定窗口内将前后雷达 4 m 内的有效端点叠加到 SLAM 障碍图，供 /eston/map 观察点筛选使用。未知格不按射线清空。缺少新鲜双雷达或必要变换时不发布本帧探索图，由任务服务按地图时效判定。全局规划器仍读取 SLAM 地图。
+
+2026-12-17 复测使用 ROS 2 Humble 和团队分支 `codex/realtime-floor-navigation` 的 `267e673`。在加载 Humble 和 classroom_interfaces 后，从 eston_robot 目录运行以下命令。TEAM 指向团队分支的 tracer_navigation 目录。
+
+```bash
+python3 -m unittest discover -s tests
+export PYTHONPATH=".:${TEAM}/ws/src/tracer_bringup:${PYTHONPATH}"
+python3 tests/replay_stage3.py
+(cd "$TEAM" && ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=43 python3 -m unittest test_frontier test_persistent_task2.ExplorationTaskTests)
+```
+
+[离线回放](../tests/replay_stage3.py)调用地图回调和任务服务的选点逻辑，模拟 TF、规划器及消息传递。默认只叠加移箱后统计区的 6 个残留格，也可传入含 slam-after.npy 的试验目录，叠加完整末帧的占用格。检查雷达缺失、临时障碍阻断、观察点选择和地图扩展后返回原目标。任务服务测试使用独立模拟后端。没有实车运动验收。
+
+复测结果为埃斯顿 59 项、团队 11 项通过。团队测试期间出现一次 rcl node pointer is invalid 异常日志，测试进程返回 0，原因待查。回放目标为 (1.8, 0) m，无残留时选点 (0.925, −0.025) m，叠加 6 格残留与完整末帧时均选点 (0.875, −0.275) m。只验证观察点筛选，实际路径仍需 Nav2 校验。
